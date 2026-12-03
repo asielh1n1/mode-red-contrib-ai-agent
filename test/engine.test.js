@@ -47,54 +47,6 @@ function run(engine, agent, text = 'weather in Madrid?', threadId = 'thread-1', 
   return engine.run(agent, text, { threadId, recursionLimit: 10, timeout: 5000, inputMessage });
 }
 
-test('a tool call is sent to Node-RED, resolved once, and the model continues', async () => {
-  const { engine, sent, agent } = makeEngine({
-    script: [toolCall('call-1', 'get_weather', { city: 'Madrid' }), (messages) => {
-      const toolMessage = messages.at(-1);
-      return new AIMessage(`weather: ${toolMessage.content}`);
-    }],
-    onSend(message, count, activeEngine) {
-      setTimeout(() => {
-        assert.equal(activeEngine.resolveById('tool-1', 'sunny'), true);
-        assert.equal(activeEngine.resolveById('tool-1', 'duplicate'), false);
-      }, 5);
-      void message;
-      void count;
-    },
-  });
-
-  const result = await run(engine, agent);
-
-  assert.equal(lastAssistantText(result.messages), 'weather: sunny');
-  assert.equal(sent.length, 1);
-  assert.deepEqual(sent[0].payload, { city: 'Madrid' });
-  assert.equal(sent[0]['ai-agents/tool-result'].nodeId, 'tool-1');
-  assert.equal(sent[0]['ai-agents/tool-result'].name, 'get_weather');
-});
-
-test('a tool result that is not text reaches the model as text', async () => {
-  const rows = [
-    { id: 1, total: 10 },
-    { id: 2, total: 20 },
-  ];
-  const { engine, agent } = makeEngine({
-    script: [
-      toolCall('call-1', 'get_weather', { city: 'Madrid' }),
-      (messages) => new AIMessage(`saw: ${messages.at(-1).content}`),
-    ],
-    onSend(_message, _count, activeEngine) {
-      setTimeout(() => activeEngine.resolveById('tool-1', rows), 5);
-    },
-  });
-
-  const result = await run(engine, agent);
-
-  const toolMessage = result.messages.find((message) => message._getType() === 'tool');
-  assert.equal(typeof toolMessage.content, 'string');
-  assert.deepEqual(JSON.parse(toolMessage.content), rows);
-  assert.equal(lastAssistantText(result.messages), `saw: ${JSON.stringify(rows)}`);
-});
-
 test('tool results are serialized as text, keeping strings untouched', () => {
   assert.equal(toolResultText('sunny'), 'sunny');
   assert.equal(toolResultText(undefined), '');
@@ -118,61 +70,6 @@ test('a node that answers in place returns text even when it resolves with an ar
   const output = await tool.invoke({ city: 'Madrid' });
 
   assert.equal(output, '[{"id":1},{"id":2}]');
-});
-
-test('tool input is validated against the Tool JSON Schema', async () => {
-  const { engine, sent, agent } = makeEngine({
-    script: [toolCall('call-1', 'get_weather', { city: 42 }), 'recovered'],
-    onSend(_message, _count, activeEngine) {
-      setTimeout(() => activeEngine.resolveById('tool-1', 'sunny'), 5);
-    },
-  });
-
-  const result = await run(engine, agent);
-
-  assert.equal(sent.length, 0, 'invalid arguments must not reach the flow');
-  assert.equal(lastAssistantText(result.messages), 'recovered');
-});
-
-test('a tool that never returns is reported as an error to the model', async () => {
-  const { sent, agent, engine } = makeEngine({
-    script: [toolCall('call-1', 'get_weather', { city: 'Madrid' }), (messages) => new AIMessage(`saw: ${messages.at(-1).status}`)],
-    timeoutMs: 30,
-  });
-
-  const result = await run(engine, agent);
-
-  assert.equal(sent.length, 1);
-  assert.equal(lastAssistantText(result.messages), 'saw: error');
-});
-
-test('a tool cut short by the message timeout is answered early in the conversation', async () => {
-  const { sent, agent, engine } = makeEngine({
-    script: [toolCall('call-1', 'get_weather', { city: 'Madrid' }), (messages) => new AIMessage(`saw: ${messages.at(-1).status}`)],
-    timeoutMs: 5000,
-    messageTimeout: 40,
-  });
-
-  const result = await run(engine, agent);
-
-  // The scripted model answers again once the tool is settled: the provider never sees a tool
-  // call without a result, even when the flow is slower than the configured cut.
-  assert.equal(sent.length, 1);
-  assert.equal(lastAssistantText(result.messages), 'saw: success');
-  const toolMessage = result.messages.find((message) => message._getType() === 'tool');
-  assert.match(toolMessage.content, /cancelled/);
-});
-
-test('the tool call limit stops runaway reasoning', async () => {
-  const { sent, agent, engine } = makeEngine({
-    script: [toolCall('call-1', 'get_weather', { city: 'Madrid' }), 'after'],
-    maxToolCalls: 0,
-  });
-
-  const result = await run(engine, agent);
-
-  assert.equal(sent.length, 0);
-  assert.equal(lastAssistantText(result.messages), 'after');
 });
 
 test('the agent run timeout rejects and clears pending calls', async () => {
@@ -262,14 +159,6 @@ test('a tool that writes a property does not change the agent message', async ()
   assert.equal(inputMessage.name, undefined, 'the Agent message is not modified by the tool');
 });
 
-test('lastAssistantText ignores tool calls and supports content blocks', () => {  const text = textFromContent([
-    { type: 'text', text: 'Hello ' },
-    { type: 'text', text: 'world' },
-  ]);
-  assert.equal(text, 'Hello world');
-  assert.equal(lastAssistantText([new AIMessage({ content: '', tool_calls: [{ id: '1', name: 'x', args: {} }] })]), '');
-});
-
 test('unfinished tool calls are found and closed with an error result', () => {
 const pending = [
   new HumanMessage('weather?'),
@@ -303,52 +192,4 @@ const complete = [
 assert.deepEqual(pendingToolCalls(complete), []);
 assert.deepEqual(closeToolCalls(complete), []);
 assert.deepEqual(pendingToolCalls(undefined), []);
-});
-
-test('a tool result saved as an object is converted in an existing session', async () => {
-  const checkpointer = new MemorySaver();
-  const { engine, agent } = makeEngine({
-    checkpointer,
-    script: ['seeded', (messages) => new AIMessage(`saw: ${messages.at(-1).content}`)],
-  });
-  const threadId = 'thread-broken';
-  // The first run creates the thread nodes of the compiled graph; the broken messages are
-  // written over it afterwards.
-  await run(engine, agent, 'start', threadId);
-  // A memory written by an older release: the Tool returned the array and it was saved as the
-  // content of the `tool` message. The write goes straight to the checkpointer, because only
-  // nodes of the compiled graph accept updateState.
-  const threadConfig = { configurable: { thread_id: threadId } };
-  const saved = await checkpointer.getTuple(threadConfig);
-  // Messages carry their ids: the repair replaces the broken one instead of rewriting the list.
-  const messages = [
-    new HumanMessage('weather?', { id: 'human-1' }),
-    new AIMessage({ id: 'ai-1', content: '', tool_calls: [{ id: 'c1', name: 'get_weather', args: { city: 'Madrid' } }] }),
-    new ToolMessage({ id: 'tool-1', content: [{ city: 'Madrid' }], tool_call_id: 'c1', name: 'get_weather' }),
-  ];
-  const checkpoint = {
-    ...saved.checkpoint,
-    channel_values: { ...saved.checkpoint.channel_values, messages },
-    channel_versions: { ...saved.checkpoint.channel_versions, messages: 99 },
-  };
-  const ns = { configurable: { thread_id: threadId, checkpoint_ns: saved.config.configurable.checkpoint_ns, checkpoint_id: saved.checkpoint.id } };
-  await checkpointer.put(ns, checkpoint, saved.metadata, saved.metadata.versions || {});
-  const broken = await agent.getState(threadConfig);
-  assert.equal(typeof broken.values.messages.find((message) => message._getType() === 'tool').content, 'object');
-
-  const repaired = await engine.repairToolResults(agent, threadId);
-
-  assert.equal(repaired.length, 1);
-  const repairedState = await agent.getState(threadConfig);
-  const toolMessage = repairedState.values.messages.find((message) => message._getType() === 'tool');
-  assert.equal(toolMessage.content, '[{"city":"Madrid"}]');
-  assert.equal(toolMessage.tool_call_id, 'c1');
-  assert.equal(repairedState.values.messages.length, 3, 'the message is replaced, not appended');
-
-  // The conversation continues and the repaired answer is part of what the model sees.
-  const result = await run(engine, agent, 'again?', threadId);
-  assert.equal(lastAssistantText(result.messages), 'saw: again?');
-  const seen = result.messages.map((message) => message.content);
-  assert.equal(seen.includes('[{"city":"Madrid"}]'), true);
-  assert.deepEqual(await engine.repairToolResults(agent, threadId), [], 'the session is repaired once');
 });

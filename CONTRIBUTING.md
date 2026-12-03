@@ -52,7 +52,7 @@ icons/              node icons (SVG, 40x60, white on transparent)
 ## Adding a model provider
 
 1. Add its runtime package to `dependencies` in `package.json`.
-2. Add an entry to `lib/catalog.js`: `id`, `label`, `packageName`, `classExport`, `effort`,
+2. Add an entry to `lib/catalog.js`: `id`, `label`, `packageName`, `chatClassExport`, `effort`,
    `defaults.baseUrl` and `models` (the endpoint that lists models, if the provider has one).
 3. Add the id to `PROVIDER_ORDER`.
 4. If it lists models differently from OpenAI, handle it in `lib/model-list.js`.

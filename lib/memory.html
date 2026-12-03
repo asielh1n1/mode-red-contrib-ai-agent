@@ -35,6 +35,11 @@
                 const $schemaRow = $('.ai-agent-memory-schema-row');
                 const $passwordRow = $('.ai-agent-memory-password-row');
 
+                const placeholders = {
+                    postgres: 'postgresql://user:password@host:5432/database',
+                    redis: 'redis://user:password@host:6379'
+                };
+
                 // The connection string is a typed value, like in core nodes: a literal
                 // string or a property of msg, flow, global, or an environment variable.
                 $('#node-config-input-databaseUrl').typedInput({
@@ -43,10 +48,7 @@
                     typeField: '#node-config-input-databaseUrlType'
                 });
 
-                const placeholders = {
-                    postgres: 'postgresql://user:password@host:5432/database',
-                    redis: 'redis://user:password@host:6379'
-                };
+                
 
                 function syncKind() {
                     const kind = $kind.val();
@@ -55,7 +57,7 @@
                     $schemaRow.toggle(kind === 'postgres');
                     // The password only applies to Postgres: Redis carries it in the URL.
                     $passwordRow.toggle(kind === 'postgres');
-                    $('#node-config-input-databaseUrl').attr('placeholder', placeholders[kind] || '');
+                    $('#node-config-input-databaseUrl').typedInput('value', placeholders[kind]);
                 }
                 $kind.on('change', syncKind);
                 syncKind();

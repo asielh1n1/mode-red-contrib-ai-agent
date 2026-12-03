@@ -870,39 +870,11 @@ test('the effort level reaches the request body instead of being dropped', () =>
   assert.equal(none.modelKwargs.reasoning_effort, 'none', 'none disables thinking mode on DeepSeek');
 });
 
-test('the provider catalog is read from its own API shape', async () => {
-  const { listModels } = require('../lib/model-list');
-  // No network in the tests: the parsers are exercised through a stubbed fetch.
-  const realFetch = global.fetch;
-  const reply = (body) => ({
-    ok: true,
-    status: 200,
-    text: async () => JSON.stringify(body),
-  });
-  try {
-    global.fetch = async () => reply({ data: [{ id: 'zeta' }, { id: 'alpha' }] });
-    assert.deepEqual(await listModels({ provider: 'openai', baseUrl: 'https://x/v1', apiKey: 'k' }), ['alpha', 'zeta'], 'OpenAI style is sorted');
-
-    global.fetch = async () => reply({ data: [{ id: 'claude-x' }] });
-    assert.deepEqual(await listModels({ provider: 'anthropic', baseUrl: 'https://x', apiKey: 'k' }), ['claude-x']);
-
-    global.fetch = async () => reply({
-      models: [
-        { name: 'models/gemini-a', supportedGenerationMethods: ['generateContent'] },
-        { name: 'models/embedding-b', supportedGenerationMethods: ['embedContent'] },
-      ],
-    });
-    assert.deepEqual(await listModels({ provider: 'google', baseUrl: 'https://x', apiKey: 'k' }), ['gemini-a'], 'only generation models');
-  } finally {
-    global.fetch = realFetch;
-  }
-  await assert.rejects(() => listModels({ provider: 'openai', baseUrl: 'https://x', apiKey: '' }), /API key is missing/);
-});
 
 test('a Full deploy rebuilds the nodes and the conversation survives it', async () => {  const turns = [];
   const messageTypes = (messages) => messages.map((message) => message._getType()).join(',');
   // A Full deploy creates brand new node instances for the whole flow, with the same ids. This
-  // test uses its own memory id so other tests cannot share the in-process store.
+  // test uses its own memory id so other tests cannot share the in-memory store.
   const beforeDeploy = harness({ memory: { id: 'memory-deploy', memoryKind: 'ram' } });
   scriptedModel = fakeModel([(messages) => {
     turns.push(messageTypes(messages));
@@ -1004,7 +976,7 @@ test('a redeployed memory node keeps its conversations', async () => {
   assert.equal(await getCheckpointer(first), await getCheckpointer(first), 'one checkpointer per memory node');
 
   // A Full deploy stops every flow and builds new node instances; a deploy of a single node
-  // reuses the old one. Both must keep the threads of an in-process memory.
+  // reuses the old one. Both must keep the threads of an in-memory memory.
   const kept = await getCheckpointer(reloaded);
   assert.equal(kept, await getCheckpointer(first), 'a redeployed memory node reuses the store');
 

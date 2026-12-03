@@ -23,9 +23,11 @@ Node-RED wiring all the way down.
 
 - **Flow as a tool.** Each tool is a normal flow: HTTP Request, MQTT, PostgreSQL, Function, Home
   Assistant, anything. The agent calls it and continues reasoning with the result.
-- **Five model providers.** OpenAI, Anthropic, Google Gemini, OpenRouter and DeepSeek, each through
-  its official LangChain.js integration. Model names are typed by hand (or listed from the
-  provider's own API), so nothing in the package goes stale.
+- **Six model providers.** OpenAI, Anthropic, Google Gemini, OpenRouter, DeepSeek and Ollama (local
+  or on your own server), each through its official LangChain.js integration. Model names are typed
+  by hand (or listed from the provider's own API), so nothing in the package goes stale.
+- **One place for models.** The model node serves both sides: **Chat** models for the agents and
+  **Embedding** models for the RAG store, so providers, keys and endpoints are configured once.
 - **Reasoning effort.** `none` / `low` / `medium` / `high` / `max`, forwarded in the shape each
   provider's API expects.
 - **Conversation memory.** In Node-RED, PostgreSQL or Redis, with an optional **context window** that
@@ -40,6 +42,8 @@ Node-RED wiring all the way down.
 - Node-RED 5.0 or later
 - Node.js 22.9 or later (the Node-RED 5 minimum)
 - A tool-capable model from one of the supported providers, and an API key for it
+- For a persistent knowledge base: PostgreSQL with the pgvector extension (the in-memory RAG store
+  needs nothing)
 
 ## Install
 
@@ -79,13 +83,42 @@ contains a Function and a **tool return** node.
 | **memory** (config) | Conversation memory: kept in Node-RED, in PostgreSQL or in Redis, with an optional context window. |
 | **mcp client** (config) | Connection to an external MCP server: URL or command, headers, timeout and the tools to expose. |
 | **mcp tool** | Exposes the selected tools of an MCP server to the agent. Wire it to the agent's tool-calls output; it needs no Tool Return. |
+| **rag store** (config) | The knowledge base (RAG): the vector store, the table and a shared embedding model (an ai-agent-model node of type Embedding). Postgres (pgvector) or in-memory. |
+| **rag indexer** | Writes documents to a RAG store: splits the text into chunks, embeds them and inserts them (or deletes them by id or metadata). |
+| **tool rag** | The tool an agent calls to search a RAG store. Wire it to the agent's tool-calls output; it answers in place, so it needs no Tool Return. |
 
 ## Configuration
 
 ### Model
 
 Create a **model** configuration node and pick the provider: **DeepSeek**, **OpenAI**, **Anthropic**,
-**Google Gemini** or **OpenRouter**.
+**Google Gemini**, **OpenRouter** or **Ollama**.
+
+**Model type** decides what the node is for. The same configuration node covers both kinds, so the
+provider, the endpoint and the key are entered once:
+
+| Type | Used by | Providers | Notes |
+| --- | --- | --- | --- |
+| **Chat** | The Agent | All six | Answers, calls tools, has reasoning effort, temperature and max tokens. |
+| **Embedding** | The RAG store | OpenAI, Google Gemini, Ollama | Turns text into vectors. The **Dimensions** field is required, because it fixes the size of the vector column. |
+
+An agent cannot use an Embedding node and a rag-store cannot use a Chat node: the node reports it
+instead of failing at the first message or the first indexing call.
+
+### Ollama
+
+**Ollama** runs locally or on a server you own, and needs no API key. Pick it as the provider and
+set **Base URL** to the address of the server:
+
+- Local: `http://127.0.0.1:11434` (the default, leave Base URL empty).
+- Your network: `http://192.168.1.10:11434`.
+- A remote server behind a tunnel: whatever address it listens on.
+
+**List models** asks that server for the models it has pulled (`ollama list` shows the same names),
+so the catalog is always the real one. For a chat model, pick a model that supports tool calling
+(`llama3.1`, `qwen2.5`, `mistral-nemo`, …) when the agent has tools. For an embedding model, pull
+an embedding one first (`ollama pull nomic-embed-text`) and set **Dimensions** to the size it
+returns (for `nomic-embed-text`, 768).
 
 The **Model** is typed by hand: providers add and retire models constantly, so nothing is
 hard-coded. Type the exact name the provider documents, or press **List models** to ask the
@@ -185,11 +218,103 @@ independent model call.
 
 Two things make the agent look like it "does not remember":
 
-- **Node-RED was restarted.** The in-process conversations are held by the Memory node itself, so
+- **Node-RED was restarted.** The in-memory conversations are held by the Memory node itself, so
   they end with the process; use **Postgres** or **Redis** to keep them across restarts.
 - **The session id is not the same on every message.** With the default `msg` type and the property
   name `session_id`, each incoming message needs `msg.session_id`. Set a fixed `string` id if your
   flow injects messages without it; the Agent fails with *The session id is empty* otherwise.
+
+### RAG store
+
+A **rag store** configuration node is the shared definition of a knowledge base: the vector store,
+the table and the embedding model. It is created once and pointed at by the RAG nodes, so every
+document is embedded with the same model and every search compares vectors of the same kind.
+
+| Storage | Persists | Needs |
+| --- | --- | --- |
+| **In-memory** | No: it lives in the Node-RED process and is empty after a restart | Nothing. Meant for trying a flow. |
+| **Postgres (pgvector)** | Yes, and shared between Node-RED instances | PostgreSQL with the `vector` extension: `CREATE EXTENSION vector;` |
+
+The **API key** is typed as a literal (stored as a credential, never exported with the flow) or as
+the name of a Node-RED environment variable. **Table** is created on first use with an HNSW index,
+and **Collection** is a name inside that table, so several knowledge bases can share it without
+mixing their chunks.
+
+The connection **URL** is a typed value (`string`, `flow`, `global` or `env`), and the **Password**
+field overrides the one written in the URL as an encrypted credential.
+
+The **embedding model** belongs to the knowledge base, but it is configured in the model node: pick
+one whose **Model type** is **Embedding**. The store dialog only lists embedding models, so the
+provider, the endpoint, the key, the model name and the dimensions are entered once, next to the
+chat models. A chat model selected here reports a configuration error.
+
+| Provider | Endpoint | Notes |
+| --- | --- | --- |
+| OpenAI | `https://api.openai.com/v1` | Any embedding model of the account; any OpenAI-compatible gateway works through **Base URL**. |
+| Google Gemini | `https://generativelanguage.googleapis.com` | Any embedding model of the account. |
+| Ollama | `http://127.0.0.1:11434` | Local or your own server, no key; pull the model first (`ollama pull nomic-embed-text`). |
+
+**Dimensions** (on the model node) is required and must be the size the model returns: it fixes the
+vector column. A table already created keeps the dimensions it was built with, so changing model
+means a new table (or a reindex). **Test & setup** reads one real embedding with the model node, so
+the provider, the key and the dimensions are proven, and also creates the extension, the table and
+the index when they are missing and reports how many chunks are already indexed. Nothing is saved by
+the test, so an unsaved edit is what gets tried.
+
+### RAG indexer
+
+A **rag indexer** node writes to the store it points at. Each message carries a document and the node
+splits it into chunks (paragraphs first, then lines, then sentences), embeds them and inserts them.
+
+| Field | Meaning |
+| --- | --- |
+| **Store** | The `rag store` configuration node that receives the chunks. |
+| **Operation** | `index` adds the text; `delete` removes chunks by `msg.ids` or by `msg.filter` (a metadata object). `msg.operation` overrides it per message. |
+| **Metadata** | Typed value pointing at an object stored with every chunk (`msg.metadata` by default). The `source` key is what the tool shows next to each passage. |
+| **Document id** | Typed value pointing at the id of the document, used to group the chunks of a reindex (`msg.documentId` by default). |
+| **Chunk size / overlap** | How the text is cut. Around 1000 characters with a 150-character overlap is a good start. |
+| **Result property** | The result always replaces `msg.payload`: `{operation, indexed, chunks, dimensions, ids}` or `{operation, deleted}`. |
+
+The document itself always comes in **`msg.payload`**: a string is used directly, and an object or
+an array is turned into text. There is no text-source field on purpose, so a flow cannot index the
+wrong property by accident.
+
+```text
+inject (text) → rag indexer → debug
+                     ▲
+               rag store (config)
+```
+
+### Tool rag
+
+A **tool rag** node is the tool the agent calls to consult a knowledge base. Wire it to the agent's
+**second output** (tool-calls), next to the Tool and MCP nodes. It answers the call in place with the
+passages it found (numbered, with their `source`), so it has no output and needs no Tool Return.
+
+| Field | Meaning |
+| --- | --- |
+| **Name / Tool name** | The name the model reads. The technical name is derived from it until you edit it. |
+| **Description** | When to use the tool. The model reads this to decide. |
+| **Store** | The knowledge base to search. |
+| **Passages** | How many chunks to return, `4` by default. The model can ask for another number in the call. |
+| **Minimum score** | Drops passages below this similarity (0 to 1), so an unrelated question returns nothing instead of noise. |
+
+The call takes `query` (required) and an optional `topK`. Running the node by hand (from a debug or
+an inject) searches the text in `msg.payload` and replaces it with `{query, hits, text}`, which is
+the quickest way to check what a knowledge base answers.
+
+```text
+                ┌───────────────┐
+inject ────────►│ agent         │ answer ──────► debug
+                │               │
+                └──────┬────────┘
+                       │ tool calls
+                 ┌─────▼──────┐
+                 │ tool rag   │
+                 └────────────┘
+                       ▲
+                 rag store (config)
+```
 
 ## Message contract
 
@@ -378,6 +503,15 @@ npm test
 ```
 
 The tests use a scripted chat model, so no network access or API key is required.
+
+The pgvector contract (shared table, separate collections, delete by metadata) runs only when a
+throwaway database is provided:
+
+```bash
+RAG_TEST_DATABASE_URL=postgres://user:pass@host:5432/rag_test npm test
+```
+
+The database needs the `vector` extension available. Without the variable those cases are skipped.
 
 To try the package inside a Node-RED installation, link it into the user directory:
 

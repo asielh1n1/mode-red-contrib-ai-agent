@@ -1,0 +1,282 @@
+﻿<script type="text/javascript">
+    (function () {
+        'use strict';
+
+        // A RAG store names the model that builds the vectors. That model is an `ai-agent-model`
+        // node with the type Embedding: the provider, the endpoint and the key are configured
+        // there, once, next to the chat models the agents use. Nothing is repeated here.
+
+        RED.nodes.registerType('rag-store', {
+            category: 'config',
+            color: '#7e57c2',
+            defaults: {
+                name: { value: '' },
+                ragKind: { value: 'memory' },
+                databaseUrl: { value: '' },
+                databaseUrlType: { value: 'str' },
+                databaseSchema: { value: 'public' },
+                tableName: { value: 'ai_agents_rag' },
+                collectionName: { value: 'default' },
+                embeddingDimensions: { value: '' },
+                embeddingModel: {
+                    value: '',
+                    type: 'ai-agent-model'
+                },
+                embeddingModelId: { value: '' }
+            },
+            credentials: {
+                databasePassword: { type: 'password' }
+            },
+            label: function () {
+                if (this.name) {
+                    return this.name;
+                }
+                // An unnamed store is still identifiable in the dropdown of the nodes that use it:
+                // the collection is what tells two in-memory stores apart.
+                const kind = this.ragKind === 'postgres' ? 'Postgres RAG' : 'RAG (in-memory)';
+                const collection = String(this.collectionName || '').trim();
+                return collection && collection !== 'default' ? kind + ' Â· ' + collection : kind;
+            },
+            oneditprepare: function () {
+                const self = this;
+                const $kind = $('#node-config-input-ragKind');
+                const $storageRows = $('.rag-store-storage-row');
+                const $memoryNote = $('.rag-store-memory-note');
+                const $model = $('#node-config-input-embeddingModel');
+                const $modelNote = $('#ai-agent-rag-model-note');
+
+                const placeholders = {
+                    postgres: 'postgresql://user:password@host:5432/database',
+                    memory: ''
+                };
+
+                // The connection string is a typed value, like in the memory node: a literal
+                // string, a property of flow/global, or a Node-RED environment variable.
+                $('#node-config-input-databaseUrl').typedInput({
+                    type: self.databaseUrlType || 'str',
+                    types: ['str', 'flow', 'global', 'env'],
+                    typeField: '#node-config-input-databaseUrlType'
+                });
+
+                function syncKind() {
+                    const postgres = $kind.val() === 'postgres';
+                    $storageRows.toggle(postgres);
+                    $memoryNote.toggle(!postgres);
+                    if(!$('#node-config-input-databaseUrl').typedInput('value'))
+                        $('#node-config-input-databaseUrl').typedInput('value', placeholders[$kind.val()]);
+                }
+                $kind.on('change', syncKind);
+                syncKind();
+
+                // The model field is filled by Node-RED with the model config nodes of the tab;
+                // the note says what kind of model is needed. The select (or the add/edit button)
+                // is built by Node-RED itself because the default declares `type`.
+                function describeModel() {
+                    const id = $model.val();
+                    const node = id ? RED.nodes.node(id) : null;
+                    const warn = function (message) {
+                        $modelNote.text(message);
+                        $modelNote.removeClass('rag-store-note-ok').addClass('rag-store-note-warn');
+                    };
+                    if (!node) {
+                        warn('Pick an ai-agent-model node whose type is Embedding. Create one with the + button (the list only offers embedding models).');
+                        return;
+                    }
+                    const model = String(node.model || '').trim();
+                    if (!model) {
+                        warn('The embedding model node has no model name: open it and type or list one.');
+                        return;
+                    }
+                    $modelNote.removeClass('rag-store-note-warn').addClass('rag-store-note-ok');
+                }
+
+                $model.on('change', describeModel);
+                describeModel();
+
+                function flowEnv() {
+                    const flow = RED.nodes.workspace ? RED.nodes.workspace(self.z) : null;
+                    return (flow && flow.env) || null;
+                }
+
+                // A typed URL that comes from msg cannot be resolved by the editor; the test then
+                // relies on the value the dialog holds. env and flow values are sent as they are.
+                function payload() {
+                    const type = $('#node-config-input-databaseUrlType').val() || 'str';
+                    return {
+                        ragKind: $kind.val(),
+                        databaseUrl: $('#node-config-input-databaseUrl').val(),
+                        databaseUrlType: type,
+                        databaseSchema: $('#node-config-input-databaseSchema').val(),
+                        tableName: $('#node-config-input-tableName').val(),
+                        collectionName: $('#node-config-input-collectionName').val(),
+                        databasePassword: $('#node-config-input-databasePassword').val(),
+                        embeddingModel: $model.val(),
+                        embeddingDimensions: $('#node-config-input-embeddingDimensions').val(),
+                        flowEnv: flowEnv()
+                    };
+                }
+
+                $('#ai-agent-rag-check').on('click', function () {
+                    const button = $(this);
+                    button.prop('disabled', true);
+                    $.ajax({
+                        url: 'ai-agents/rag/check' + (self.id ? '/' + encodeURIComponent(self.id) : ''),
+                        method: 'POST',
+                        contentType: 'application/json',
+                        data: JSON.stringify(payload())
+                    })
+                        .done(function (info) {
+                            if (!info.ok) {
+                                RED.notify(info.error || 'The store is not ready', 'error');
+                                return;
+                            }
+                            const where = info.kind === 'postgres' ? 'Postgres' : 'in-memory store';
+                            RED.notify(
+                                where + ' is ready: ' + info.documents + ' chunk(s), ' +
+                                    info.model + ' (' + info.dimensions + ' dimensions)',
+                                'success'
+                            );
+                        })
+                        .fail(function (xhr) {
+                            const body = (xhr && xhr.responseJSON) || {};
+                            RED.notify(body.error || 'Could not reach the store', 'error');
+                        })
+                        .always(function () {
+                            button.prop('disabled', false);
+                        });
+                });
+            }
+        });
+    }());
+</script>
+
+<style>
+    .rag-store-memory-note { color: #888; font-size: 12px; line-height: 1.45; }
+
+    /* The state of the chosen embedding model: a hint, not a validation that blocks saving. */
+    .rag-store-model-note { display: block; margin-top: 4px; color: #888; font-size: 12px; line-height: 1.45; }
+    .rag-store-note-warn { color: #b8860b; }
+    .rag-store-note-ok { color: #388e3c; }
+
+    /* The help icon sits inside the label, right after its text, like the field icon. */
+    .form-row label .ai-agent-help {
+        position: relative;
+        display: inline-block;
+        margin-left: 4px;
+        color: #999;
+        cursor: help;
+        font-weight: normal;
+    }
+    .form-row label .ai-agent-help:hover { color: #4fc3f7; }
+
+    /* The tooltip is painted outside the dialog box: no horizontal scrollbar, nothing clipped by
+       the form borders. 280px is the room the dialog leaves on both sides of a label. */
+    .form-row label .ai-agent-help::after {
+        content: attr(data-help);
+        position: absolute;
+        left: 0;
+        top: 100%;
+        margin-top: 4px;
+        z-index: 100000;
+        display: block;
+        width: 280px;
+        max-width: 280px;
+        padding: 8px 10px;
+        border-radius: 3px;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+        background: #333;
+        color: #fff;
+        font-size: 12px;
+        font-weight: normal;
+        line-height: 1.45;
+        white-space: normal;
+        word-wrap: break-word;
+        text-align: left;
+        opacity: 0;
+        visibility: hidden;
+        transition: opacity 0.12s ease-in;
+        pointer-events: none;
+    }
+    .form-row label .ai-agent-help:hover::after { opacity: 1; visibility: visible; }
+</style>
+
+<script type="text/html" data-template-name="rag-store">
+    <div class="form-row">
+        <label for="node-config-input-name" class="w100"><i class="fa fa-tag"></i> Name<span class="ai-agent-help" data-help="The label of this knowledge base in the palette and in the node fields that use it. It does not change what is stored."><i class="fa fa-question-circle"></i></span></label>
+        <input type="text" id="node-config-input-name" placeholder="Product documentation" class="w100">
+    </div>
+    <div class="form-row">
+        <label for="node-config-input-ragKind" class="w100"><i class="fa fa-database"></i> Storage<span class="ai-agent-help" data-help="Postgres with the pgvector extension keeps the knowledge base across restarts and shares it between Node-RED instances. The in-memory store needs no service and is ideal for trying a flow, but it is empty again after a restart."><i class="fa fa-question-circle"></i></span></label>
+        <select id="node-config-input-ragKind" class="w100">
+            <option value="memory">In-memory (for testing)</option>
+            <option value="postgres">Postgres (pgvector)</option>
+        </select>
+    </div>
+
+    <div class="form-row rag-store-storage-row">
+        <label for="node-config-input-databaseUrl"><i class="fa fa-plug"></i> URL<span class="ai-agent-help" data-help="The connection string of the database, for example postgres://user:password@host:5432/database. It accepts a typed value, so the address can come from flow, global or an environment variable."><i class="fa fa-question-circle"></i></span></label>
+        <input type="text" id="node-config-input-databaseUrl" placeholder="postgres://user:password@host:5432/database">
+        <input type="hidden" id="node-config-input-databaseUrlType">
+    </div>
+    <div class="form-row rag-store-storage-row">
+        <label for="node-config-input-databasePassword" class="w100"><i class="fa fa-lock"></i> Password<span class="ai-agent-help" data-help="Optional. Overrides the password written in the URL, stored encrypted as a Node-RED credential. Useful when the URL must stay readable but the secret must not."><i class="fa fa-question-circle"></i></span></label>
+        <input type="password" id="node-config-input-databasePassword" placeholder="Optional, overrides the URL password" class="w100">
+    </div>
+    <div class="form-row rag-store-storage-row">
+        <label for="node-config-input-databaseSchema" class="w100"><i class="fa fa-cubes"></i> Schema<span class="ai-agent-help" data-help="The Postgres schema where the table is created. Defaults to public. A separate schema keeps the knowledge base apart from the rest of the database."><i class="fa fa-question-circle"></i></span></label>
+        <input type="text" id="node-config-input-databaseSchema" placeholder="public" class="w100">
+    </div>
+    <div class="form-row rag-store-storage-row">
+        <label for="node-config-input-tableName" class="w100"><i class="fa fa-table"></i> Table<span class="ai-agent-help" data-help="The table that holds the chunks and their vectors. Created on first use. Use one table per deployment, or several RAG nodes in the same table with different collections."><i class="fa fa-question-circle"></i></span></label>
+        <input type="text" id="node-config-input-tableName" placeholder="ai_agents_rag" class="w100">
+    </div>
+    <div class="form-row rag-store-storage-row">
+        <label for="node-config-input-collectionName" class="w100"><i class="fa fa-folder-open"></i> Collection<span class="ai-agent-help" data-help="A name inside the table, so several knowledge bases can share one table without mixing their chunks. All nodes that use this RAG store read and write this collection."><i class="fa fa-question-circle"></i></span></label>
+        <input type="text" id="node-config-input-collectionName" placeholder="default" class="w100">
+    </div>
+    <div class="form-row rag-store-memory-note form-row" style="display: none;">
+        <span class="rag-store-memory-note">This type of storage exists only in memory</span>
+    </div>
+
+    <div class="form-row">
+        <label for="node-config-input-embeddingModel"><i class="fa fa-cube"></i> Embedding model<span class="ai-agent-help" data-help="The model that turns text into vectors. Pick an ai-agent-model node whose type is Embedding: the provider, the URL, the model name, the dimensions and the key are configured there, once, next to the chat models. Use the + button to create one."><i class="fa fa-question-circle"></i></span></label>
+        <input type="text" id="node-config-input-embeddingModel">
+        <span class="rag-store-model-note" id="ai-agent-rag-model-note"></span>
+    </div>
+    <div class="form-row">
+        <label for="node-config-input-embeddingDimensions" class="w100"><i class="fa fa-arrows-h"></i> Dimensions<span class="ai-agent-help" data-help="The size of each vector the embedding model returns, for example 1536 or 768. It fixes the size of the vector column in the RAG store, so it is required. Use Measure dimensions to read the size from the provider with this exact model and key."><i class="fa fa-question-circle"></i></span></label>
+        <input type="number" id="node-config-input-embeddingDimensions" min="1" placeholder="For example 1536" class="w100"/>
+        <span class="ai-agent-model-dim-note" id="ai-agent-model-dim-note"></span>
+    </div>
+    <div class="form-row">
+        <button type="button" class="red-ui-button" id="ai-agent-rag-check"><i class="fa fa-refresh"></i> Test &amp; setup</button>
+    </div>
+</script>
+
+<script type="text/html" data-help-name="rag-store">
+    <p>Configuration of a knowledge base (RAG): the database, the table and the embedding model used by the RAG nodes.</p>
+
+    <h3>Details</h3>
+    <p>The store is a configuration node, so every RAG node that points at it shares one connection and one embedding model. That is what keeps the chunks consistent: the vectors are only comparable when they were produced by the same model.</p>
+    <ul>
+        <li><b>Postgres (pgvector)</b>: the chunks and their vectors live in a real PostgreSQL table, so the knowledge base survives restarts and is shared between Node-RED instances. It needs the <code>vector</code> extension: <code>CREATE EXTENSION vector;</code> (run once, as a superuser or a user allowed to create extensions).</li>
+        <li><b>In-memory</b>: kept in Node-RED itself. Nothing to install, but the content is lost on restart and is never shared: good for trying a flow, never for production.</li>
+    </ul>
+    <p>Each chunk is stored with its metadata, including the source, the position of the chunk and any extra property written when indexing it. That metadata is what a later search can filter on.</p>
+
+    <h3>Embedding model</h3>
+    <p>The model that builds the vectors is an <b>ai-agent-model</b> node with its <b>Model type</b> set to <b>Embedding</b>. It is the same configuration node the agents use for their chat models, so the provider, the endpoint and the API key are entered in one place. This store only says which of those models it uses; a chat model is reported as a configuration error.</p>
+    <p>Changing the model (or its dimensions) changes the vectors: the table keeps the size it was created with, so a different model needs a new table or a reindex.</p>
+
+    <h3>Columns</h3>
+    <p><b>Table</b> is created on first use, together with an HNSW index when the pgvector version supports it. <b>Collection</b> is a name inside the table, so several knowledge bases can share it without mixing their chunks.</p>
+
+    <h3>Test &amp; setup</h3>
+    <p>Reads one real embedding with the model, the key and the dimensions of the selected model node (which proves all three work) and, for Postgres, opens its own connection, creates the extension, the table and the index when they are missing, and reports how many chunks are already indexed. Nothing is saved by the test: an unsaved edit is what gets tried.</p>
+
+    <h3>References</h3>
+    <ul>
+        <li><a href="https://github.com/pgvector/pgvector" target="_blank" rel="noreferrer">pgvector</a></li>
+        <li><a href="https://docs.langchain.com/oss/javascript/integrations/vectorstores/pgvector" target="_blank" rel="noreferrer">LangChain pgvector</a></li>
+    </ul>
+</script>

@@ -11,16 +11,13 @@
                 baseUrl: { value: '' },
                 apiKeyValue: { value: '' },
                 apiKeyValueType: { value: 'str' },
-                // The literal key itself. A credential must have an input with the same id as its
-                // name: Node-RED reads it when the dialog is saved, and a missing input would write
-                // the "has a password" marker as the credential value. The dialog's typed field
-                // (apiKeyValue) is the visible one; oneditsave copies it here.
                 apiKey: { value: '' },
                 model: { value: '' },
                 reasoningEffort: { value: 'auto' },
                 temperature: { value: '0.7' },
                 maxTokens: { value: '2048' },
-                timeout: { value: '60000' }
+                timeout: { value: '60000' },
+                flattenSystemPrompt: { value: false }
             },
             credentials: {
                 // A literal key is stored here, never in the flow.
@@ -40,6 +37,9 @@
                 const $effort = $('#node-config-input-reasoningEffort');
                 const $key = $('#node-config-input-apiKeyValue');
                 const $modelList = $('#ai-agent-model-list');
+                const $effortRow = $('#ai-agent-model-reasoning-row');
+                const $keyRow = $('.ai-agent-model-key-row');
+                const $dimNote = $('#ai-agent-model-dim-note');
                 let catalog = {};
 
                 // The environment variables of the flow tab this dialog belongs to. Sending them with
@@ -119,28 +119,31 @@
                 // Switching provider changes nothing the user typed: the model name is theirs,
                 // only the defaults that were never edited are filled in.
                 function syncProvider() {
-                    $baseUrl.attr('placeholder', entry().defaults ? entry().defaults.baseUrl : '');
+                    const provider = entry();
+                    $baseUrl.attr('placeholder', provider.defaults ? provider.defaults.baseUrl : '');
                     if (!$baseUrl.val() || Object.keys(catalog).some(function (id) { return catalog[id].defaults && catalog[id].defaults.baseUrl === $baseUrl.val(); })) {
-                        $baseUrl.val(entry().defaults ? entry().defaults.baseUrl : '');
+                        $baseUrl.val(provider.defaults ? provider.defaults.baseUrl : '');
                     }
+                    // A local server has no credentials, so the key field is not shown for it.
+                    $keyRow.toggle(!(provider && provider.apiKeyOptional));
                     fillEffort();
                     $modelList.empty();
                 }
 
-                $.getJSON('ai-agents/model/catalog')
-                    .done(function (data) {
-                        catalog = data || {};
-                    })
-                    .fail(function () {
-                        RED.notify('Could not load the provider catalog', 'error');
-                        catalog = {};
-                    })
-                    .always(function () {
-                        fillProviders(self.provider);
-                        fillEffort();
-                        syncProvider();
-                    });
-
+                function loadCatalog() {
+                    const selected = self.provider || '';
+                    $.getJSON('ai-agents/model/catalog')
+                        .done(function (data) {
+                            catalog = data || {};
+                            fillProviders(selected);
+                            syncProvider();
+                        })
+                        .fail(function () {
+                            RED.notify('Could not load the provider catalog', 'error');
+                            catalog = {};
+                        });
+                }
+                loadCatalog();
                 $provider.on('change', syncProvider);
 
                 // Reads the typed input: a literal key, or the name of a Node-RED environment variable.
@@ -201,6 +204,8 @@
                         });
                 });
 
+                
+
                 // Validates the values typed in this dialog, before the flow is deployed.
                 $('#ai-agent-model-check').on('click', function () {
                     const key = keyDescriptor();
@@ -233,6 +238,8 @@
                             }
                             if (info.apiKeyType === 'env') {
                                 parts.push('API key: ' + (info.configured ? 'found in ' + info.apiKeyEnv : info.apiKeyEnv + ' is not set'));
+                            } else if (info.apiKeyOptional) {
+                                parts.push('API key: not needed');
                             } else {
                                 parts.push('API key: ' + (info.configured ? 'configured' : 'missing'));
                             }
@@ -264,6 +271,7 @@
                 // Node-RED mirrors the credential input into the node on save, so the hidden field
                 // must carry the value that was just written, never the marker.
                 $('#node-config-input-apiKey').val(this.credentials.apiKey || '');
+                this.flattenSystemPrompt = !!$('#node-config-input-flattenSystemPrompt').is(':checked');
             }
         });
     }());
@@ -273,7 +281,10 @@
     .ai-agent-model-list { list-style: none; margin: 0; padding: 0; max-height: 160px; overflow-y: auto; border: 1px solid #d9d9d9; margin-top: 10px !important; margin-left: 0px !important;}
     .ai-agent-model-row { padding: 2px 4px; border-bottom: 1px solid #eee; }
     .ai-agent-model-row:last-child { border-bottom: none; }
-    .ai-agent-model-row button { font-family: monospace; }
+    .ai-agent-model-kind-hint { margin: -4px 0 8px 0; padding-left: 2px; color: #888; font-size: 12px; line-height: 1.45; }
+    .ai-agent-model-kind-hint:empty { display: none; }    .ai-agent-model-row button { font-family: monospace; }
+    .ai-agent-model-dim-note { display: block; padding-top: 4px; color: #888; font-size: 12px; }
+    .ai-agent-model-dim-note:empty { display: none; }    .ai-agent-model-row button { font-family: monospace; }
     .ai-agent-model-empty { padding: 6px; color: #888; }
 
     /* The help icon sits inside the label, right after its text, like the field icon. */
@@ -320,19 +331,21 @@
 
 <script type="text/html" data-template-name="ai-agent-model">
     <div class="form-row">
-        <label for="node-config-input-name"><i class="fa fa-tag"></i> Name<span class="ai-agent-help" data-help="The label of this configuration in the palette and in the agent Model field. Use one configuration per model and purpose: a cheap one, a reasoning one, a vision one."><i class="fa fa-question-circle"></i></span></label>
+        <label for="node-config-input-name"><i class="fa fa-tag"></i> Name<span class="ai-agent-help" data-help="The label of this configuration in the palette and in the node fields that use it. Use one configuration per model and purpose: a cheap one, a reasoning one, a vision one."><i class="fa fa-question-circle"></i></span></label>
         <input type="text" id="node-config-input-name" placeholder="Model">
     </div>
+    
     <div class="form-row">
-        <label for="node-config-input-provider"><i class="fa fa-cloud"></i> Provider<span class="ai-agent-help" data-help="Which LangChain integration is used. Each provider has its own default endpoint, so change Base URL only for a proxy, a gateway or a self-hosted server."><i class="fa fa-question-circle"></i></span></label>
+        <label for="node-config-input-provider"><i class="fa fa-cloud"></i> Provider<span class="ai-agent-help" data-help="Which LangChain integration is used. Each provider has its own default endpoint, so change Base URL only for a proxy, a gateway or a self-hosted server. Ollama runs on your own machine or server and needs no API key."><i class="fa fa-question-circle"></i></span></label>
         <select id="node-config-input-provider" class="w70"></select>
     </div>
+    <p class="ai-agent-model-kind-hint" id="ai-agent-model-kind-hint"></p>
     <div class="form-row">
-        <label for="node-config-input-baseUrl"><i class="fa fa-globe"></i> Base URL<span class="ai-agent-help" data-help="Optional. Leave it empty to use the provider's own endpoint. Fill it for a proxy, an OpenAI-compatible gateway or a local server such as Ollama or LM Studio."><i class="fa fa-question-circle"></i></span></label>
+        <label for="node-config-input-baseUrl"><i class="fa fa-globe"></i> Base URL<span class="ai-agent-help" data-help="Optional. Leave it empty to use the provider's own endpoint. For Ollama it is the address of the server, for example http://127.0.0.1:11434 locally or http://192.168.1.10:11434 on your network."><i class="fa fa-question-circle"></i></span></label>
         <input type="text" id="node-config-input-baseUrl" placeholder="Leave empty to use the provider's endpoint"/>
     </div>
-    <div class="form-row">
-        <label for="node-config-input-apiKeyValue"><i class="fa fa-key"></i> API key<span class="ai-agent-help" data-help="The credential, stored encrypted as a Node-RED credential and never exported with the flow. Write a value, or env:VARIABLE to read it from an environment variable, or leave it empty to use the variable the provider's client already reads."><i class="fa fa-question-circle"></i></span></label>
+    <div class="form-row ai-agent-model-key-row">
+        <label for="node-config-input-apiKeyValue"><i class="fa fa-key"></i> API key<span class="ai-agent-help" data-help="The credential, stored encrypted as a Node-RED credential and never exported with the flow. Write a value, or env:VARIABLE to read it from an environment variable, or leave it empty to use the variable the provider's client already reads. Ollama has no key, so this field is hidden for it."><i class="fa fa-question-circle"></i></span></label>
         <input type="text" id="node-config-input-apiKeyValue" placeholder="sk-...">
         <input type="hidden" id="node-config-input-apiKeyValueType">
         <!-- Node-RED reads the credential from the input whose id matches its name; the visible
@@ -347,7 +360,7 @@
     <div class="form-row">
         <button type="button" class="red-ui-button" id="ai-agent-model-fetch"><i class="fa fa-search"></i> List models</button>
     </div>
-    <div class="form-row">
+    <div class="form-row" id="ai-agent-model-reasoning-row">
         <label for="node-config-input-reasoningEffort" class="w100"><i class="fa fa-brain"></i> Reasoning effort<span class="ai-agent-help" data-help="How much the model is allowed to think before answering, for the models that expose this option. Higher values give better plans for long tool chains and cost more; None uses the provider's default."><i class="fa fa-question-circle"></i></span></label>
         <select id="node-config-input-reasoningEffort" class="w100"></select>
     </div>
@@ -362,6 +375,10 @@
     <div class="form-row">
         <label for="node-config-input-timeout" class="w100"><i class="fa fa-clock-o"></i> Timeout (ms)<span class="ai-agent-help" data-help="How long one model request may take, in milliseconds. It is the HTTP timeout of the provider call. Keep it below the Timeout of the agent that uses this model."><i class="fa fa-question-circle"></i></span></label>
         <input type="text" id="node-config-input-timeout" placeholder="60000" class="w100"/>
+    </div>
+    <div class="form-row">
+        <input type="checkbox" id="node-config-input-flattenSystemPrompt" style="width: 20px!important; vertical-align: top;">
+        <label style="width: auto !important;">Flatten System Prompt<span class="ai-agent-help" data-help="Enable this flag for any provider whose API strictly validates the `content` field of system messages as a `string` and rejects array-based content blocks."><i class="fa fa-question-circle"></i></span></label>
     </div>
     <div class="form-row">
         <button type="button" class="red-ui-button" id="ai-agent-model-check"><i class="fa fa-check"></i> Check configuration</button>

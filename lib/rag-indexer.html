@@ -1,0 +1,169 @@
+<script type="text/javascript">
+    (function () {
+        'use strict';
+
+        RED.nodes.registerType('rag-indexer', {
+            category: 'ai agents',
+            color: '#e57373',
+            defaults: {
+                name: { value: '' },
+                store: { value: '', type: 'rag-store' },
+                operation: { value: 'index' },
+                metadataSource: { value: '', type: '', validate: (value) => value === '' || RED.utils.validateTypedProperty(value, 'msg') },
+                documentIdSource: { value: '', type: '', validate: (value) => value === '' || RED.utils.validateTypedProperty(value, 'msg') },
+                chunkSize: { value: 1000 },
+                chunkOverlap: { value: 150 }
+            },
+            inputs: 1,
+            outputs: 1,
+            icon: 'font-awesome/fa-server',
+            paletteLabel: 'rag indexer',
+            inputLabels: 'documents',
+            outputLabels: 'indexed',
+            label: function () {
+                return this.name || 'rag indexer';
+            },
+            labelStyle: function () {
+                return this.name ? 'node_label_italic' : '';
+            },
+            oneditprepare: function () {
+                const self = this;
+                const $operation = $('#node-input-operation');
+                const $deleteRows = $('.rag-indexer-delete-row');
+
+                // Metadata and document id are typed values: pick msg/flow/global and name the
+                // property, like a core node does. `str` holds a literal instead. A field with no
+                // saved value starts as `str`, so Node-RED does not flag an empty msg expression.
+                function prepareTyped(selector, typeSelector, storedType) {
+                    const $input = $(selector);
+                    const type = $input.val() ? storedType || 'msg' : 'str';
+                    $input.typedInput({
+                        type: type,
+                        types: ['msg', 'flow', 'global', 'str'],
+                        typeField: typeSelector
+                    });
+                    $(typeSelector).val(type);
+                }
+                prepareTyped('#node-input-metadataSource', '#node-input-metadataSourceType', self.metadataSourceType);
+                prepareTyped('#node-input-documentIdSource', '#node-input-documentIdSourceType', self.documentIdSourceType);
+
+                function syncOperation() {
+                    $deleteRows.toggle($operation.val() === 'delete');
+                }
+                $operation.on('change', syncOperation);
+                syncOperation();
+            },
+            oneditsave: function () {
+                const metaType = $('#node-input-metadataSourceType').val() || 'str';
+                const idType = $('#node-input-documentIdSourceType').val() || 'str';
+                this.metadataSourceType = metaType;
+                this.documentIdSourceType = idType;
+            }
+        });
+    }());
+</script>
+
+<style>
+    .rag-indexer-delete-note { color: #888; font-size: 12px; line-height: 1.45; }
+
+    /* The help icon sits inside the label, right after its text, like the field icon. */
+    .form-row label .ai-agent-help {
+        position: relative;
+        display: inline-block;
+        margin-left: 4px;
+        color: #999;
+        cursor: help;
+        font-weight: normal;
+    }
+    .form-row label .ai-agent-help:hover { color: #4fc3f7; }
+    .form-row label .ai-agent-help::after {
+        content: attr(data-help);
+        position: absolute;
+        left: 0;
+        top: 100%;
+        margin-top: 4px;
+        z-index: 100000;
+        display: block;
+        width: 280px;
+        max-width: 280px;
+        padding: 8px 10px;
+        border-radius: 3px;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+        background: #333;
+        color: #fff;
+        font-size: 12px;
+        font-weight: normal;
+        line-height: 1.45;
+        white-space: normal;
+        word-wrap: break-word;
+        text-align: left;
+        opacity: 0;
+        visibility: hidden;
+        transition: opacity 0.12s ease-in;
+        pointer-events: none;
+    }
+    .form-row label .ai-agent-help:hover::after { opacity: 1; visibility: visible; }
+</style>
+
+<script type="text/html" data-template-name="rag-indexer">
+    <div class="form-row">
+        <label for="node-input-name" class="w100"><i class="fa fa-tag"></i> Name<span class="ai-agent-help" data-help="The label of this node in the flow. It does not change what is indexed."><i class="fa fa-question-circle"></i></span></label>
+        <input type="text" id="node-input-name" placeholder="Product documentation" class="w100">
+    </div>
+    <div class="form-row">
+        <label for="node-input-store"><i class="fa fa-database"></i> RAG store<span class="ai-agent-help" data-help="The knowledge base that receives the chunks. Create a rag store configuration node first: it owns the database, the table and the embedding model."><i class="fa fa-question-circle"></i></span></label>
+        <input type="text" id="node-input-store">
+    </div>
+    <div class="form-row">
+        <label for="node-input-operation" class="w100"><i class="fa fa-cogs"></i> Operation<span class="ai-agent-help" data-help="Index adds the text of the message to the knowledge base, in chunks. Delete removes chunks by their ids or by a metadata filter. A message can override this with msg.operation."><i class="fa fa-question-circle"></i></span></label>
+        <select id="node-input-operation" class="w100">
+            <option value="index">Index (add / upsert)</option>
+            <option value="delete">Delete</option>
+        </select>
+    </div>
+    <div class="form-row">
+        <label for="node-input-metadataSource" class="w100"><i class="fa fa-tags"></i> Metadata<span class="ai-agent-help" data-help="Optional: an object of metadata stored with every chunk, so a search can filter on it. Pick msg, flow or global and name the property, for example msg.metadata or msg.payload.source."><i class="fa fa-question-circle"></i></span></label>
+        <input type="text" id="node-input-metadataSource" class="w100">
+        <input type="hidden" id="node-input-metadataSourceType">
+    </div>
+    <div class="form-row">
+        <label for="node-input-documentIdSource" class="w100"><i class="fa fa-barcode"></i> Document id<span class="ai-agent-help" data-help="Optional: the id of the document, used to group the chunks of a reindex. Pick msg, flow or global and name the property, for example msg.documentId."><i class="fa fa-question-circle"></i></span></label>
+        <input type="text" id="node-input-documentIdSource" class="w100">
+        <input type="hidden" id="node-input-documentIdSourceType">
+    </div>
+    <div class="form-row">
+        <label for="node-input-chunkSize" class="w100"><i class="fa fa-scissors"></i> Chunk size<span class="ai-agent-help" data-help="Maximum number of characters of each chunk. Smaller chunks are more precise but lose context; around 1000 characters is a good start."><i class="fa fa-question-circle"></i></span></label>
+        <input type="number" id="node-input-chunkSize" class="w100" min="1" placeholder="1000">
+    </div>
+    <div class="form-row">
+        <label for="node-input-chunkOverlap" class="w100"><i class="fa fa-compress"></i> Chunk overlap<span class="ai-agent-help" data-help="Characters repeated between consecutive chunks, so a sentence split by the boundary is still found. Half of the chunk size is the upper limit."><i class="fa fa-question-circle"></i></span></label>
+        <input type="number" id="node-input-chunkOverlap" class="w100" min="0" placeholder="150">
+    </div>
+    <div class="form-row rag-indexer-delete-row">
+        <span class="rag-indexer-delete-note">A delete reads <code>msg.ids</code> (a list of chunk ids) or <code>msg.filter</code> (a metadata object such as <code>{"source":"manual.pdf"}</code>).</span>
+    </div>
+</script>
+
+<script type="text/html" data-help-name="rag-indexer">
+    <p>Indexes text into the knowledge base of a <b>rag store</b> configuration node: the text is split into chunks, embedded and written to the store.</p>
+
+    <h3>Details</h3>
+    <p>The node is a normal input/output node. Each message carries a document (or a piece of one) and the node writes it to the store; the message continues with the result of the operation.</p>
+    <ul>
+        <li><b>payload</b>: the content to index is always <code>msg.payload</code>. A string is used directly, and an object or an array is turned into text.</li>
+        <li><b>Metadata</b>: a typed value that points at an object stored with every chunk. A search can filter on it, and the <code>source</code> key is what the tool shows next to each passage. Empty means <code>msg.metadata</code>.</li>
+        <li><b>Document id</b>: a typed value that points at the id of the document, useful to group the chunks of a reindex. Empty means <code>msg.documentId</code>.</li>
+        <li><b>Chunk size / overlap</b>: how the text is cut. Paragraphs are preferred, then lines, then sentences, so a chunk is rarely cut mid-word.</li>
+    </ul>
+
+    <h3>Delete</h3>
+    <p>With the operation <b>Delete</b> the node removes chunks instead of adding them: <code>msg.ids</code> removes the chunks with those ids, and <code>msg.filter</code> removes every chunk whose metadata matches the object. A message can set <code>msg.operation</code> to <code>index</code> or <code>delete</code> to choose at run time.</p>
+
+    <h3>Result</h3>
+    <p>The result of the operation <b>replaces <code>msg.payload</code></b>, so the node that follows reads it there: <code>{operation, indexed, chunks, dimensions, ids}</code> for an index, and <code>{operation, deleted}</code> for a delete.</p>
+
+    <h3>References</h3>
+    <ul>
+        <li><a href="https://docs.langchain.com/oss/javascript/integrations/vectorstores" target="_blank" rel="noreferrer">LangChain vector stores</a></li>
+    </ul>
+</script>

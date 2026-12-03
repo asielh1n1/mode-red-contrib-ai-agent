@@ -20,8 +20,56 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Name** on the **tool** node accepts natural language: "Get weather" becomes `get_weather`. The
   technical name is shown (and editable) in the new **Tool name** field, and existing flows keep
   working because it is derived from the name they already had.
+- **rag store** configuration node: the shared definition of a knowledge base (RAG). It owns the
+  vector store, the table and the embedding model, so every node that indexes or searches it uses
+  one connection and one set of vectors. Two storages: **Postgres with pgvector** (persistent and
+  shared; needs `CREATE EXTENSION vector`) and an **in-memory** store for trying a flow without a
+  database. Embedding providers are OpenAI and Google Gemini, the key is a typed value (literal
+  credential or Node-RED environment variable), and **Test &amp; setup** proves the key, the model
+  and the dimensions with one real embedding, creates the extension, the table and the HNSW index
+  and reports how many chunks are already indexed.
+- **rag indexer** node: writes documents to a **rag store**. It splits the text into chunks,
+  embeds them and inserts them, with the metadata of the message; the `delete` operation removes
+  chunks by `msg.ids` or by a metadata filter. Chunk size and overlap are configurable.
+- **tool rag** node: the tool an agent calls to search a **rag store**. It is wired to the agent's
+  tool-calls output and answers in place (no Tool Return): the call takes `query` and an optional
+  `topK`, and the model receives the numbered passages with their `source`. Running it by hand
+  searches `msg.payload`, so a knowledge base can be checked from the editor.
+- **List models** on the **rag store** dialog: the embedding models come from the provider's own
+  catalog (the same route as the model node, narrowed to embedding models), and the model node's
+  route accepts `kind: 'embedding'` for it.
+
+- **Ollama** as a model provider: local or on a server you own, configured only with its URL
+  (default `http://127.0.0.1:11434`) and no API key. **List models** reads that server's catalog
+  (`/api/tags`), so the names are the models it has pulled. Chat models work with tools; embedding
+  models work in the RAG store.
+- **Model type** on the **model** node: **Chat** (agents) or **Embedding** (RAG store), including a
+  **Dimensions** field for the embedding side. One configuration node holds both, so the provider,
+  the endpoint and the API key are entered once.
+- **rag store** points at an embedding **model** node instead of repeating a provider, a model and
+  a key: its dialog lists only embedding models, and the model node's catalog route accepts
+  `kind: 'embedding'` for it.
+
+### Changed
+
+- **rag indexer** and **tool rag**: the result always replaces `msg.payload` (`{operation, …}` or
+  `{query, hits, text}`). The **Result property** field, `msg.rag` and the private field are gone, so
+  the contract is one property.
+- **rag indexer**: the document always comes in `msg.payload`; the **Text** source field is gone.
+  **Metadata** and **Document id** are typed values (`msg` / `flow` / `global` / `str`) with no
+  validation error while empty.
 
 ### Fixed
+
+- The **rag store** no longer hardcodes a default embedding model or its dimensions: the vector
+  model lives in the model node, with its type and size, and a chat model selected there is
+  reported as a configuration error instead of being used.
+- The **rag store** dialog keeps the saved **provider** when it reloads its list (it used to fall
+  back to the first one), and its provider/model are not repeated: the only credential left is the
+  database password.
+- **Test & setup** no longer answers *RAG store not found* for a store that is not deployed yet: the
+  dialog posts what is on screen, so the first check works before the first deploy.
+- The **rag indexer** list no longer flags an empty typed value as *Invalid property expression*.
 
 - Tool calls receive a copy of the message that entered the Agent, so properties such as
   `msg.user` (and any other custom property) are available inside the Tool flow. Before, only
@@ -33,6 +81,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   state when the session is used again, and the Agent shows a warning.
 - Pending tool calls are answered with a "cancelled" result before the run is aborted, so a run that
   ends on a tool step keeps a valid conversation.
+- `npm install` no longer fails with `ERESOLVE`: `@langchain/core` is raised to 1.5.1, as required by
+  the `^1.5.0` peer dependency of `@langchain/anthropic`, `@langchain/openai` and
+  `@langchain/google-genai`.
 - A Tool that returns something other than a string (an array, an object, a number) no longer
   breaks the session. The result is now sent to the model as JSON (`Buffer` values are decoded as
   text), and an in-place tool (an MCP client or a subagent) gets the same conversion. Before, the

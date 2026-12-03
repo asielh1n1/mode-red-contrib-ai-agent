@@ -1,0 +1,153 @@
+<script type="text/javascript">
+    (function () {
+        'use strict';
+
+        const NAME_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
+
+        function toToolName(value, fallback) {
+            const folded = String(value || '')
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '');
+            let name = folded
+                .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+                .split(/[^A-Za-z0-9]+/)
+                .filter(Boolean)
+                .join('_')
+                .toLowerCase();
+            if (name && !/^[a-z]/.test(name)) {
+                name = (fallback + '_' + name).replace(/[^a-z0-9_]/g, '');
+            }
+            return name.slice(0, 64) || fallback;
+        }
+
+        RED.nodes.registerType('tool-rag', {
+            category: 'ai agents',
+            color: '#e57373',
+            defaults: {
+                name: { value: '', required: true },
+                toolName: { value: '' },
+                description: { value: '' },
+                store: { value: '', type: 'rag-store' },
+                topK: { value: 4 },
+                minScore: { value: 0 }
+            },
+            inputs: 1,
+            outputs: 0,
+            icon: 'font-awesome/fa-server',
+            paletteLabel: 'tool rag',
+            inputLabels: 'tool call',
+            label: function () {
+                return this.name || 'tool rag';
+            },
+            labelStyle: function () {
+                return this.name ? 'node_label_italic' : '';
+            },
+            oneditprepare: function () {
+                const self = this;
+                const $name = $('#node-input-name');
+                const $toolName = $('#node-input-toolName');
+                let nameEdited = false;
+
+                // The technical name follows the human one until the user edits it by hand.
+                if (!NAME_PATTERN.test(String($toolName.val() || '').trim())) {
+                    $toolName.val(toToolName($toolName.val() || $name.val(), 'rag'));
+                }
+                $name.on('input', function () {
+                    if (!nameEdited) {
+                        $toolName.val(toToolName($name.val(), 'rag'));
+                    }
+                });
+                $toolName.on('input', function () {
+                    nameEdited = true;
+                });
+            },
+            oneditsave: function () {
+                const typed = String($('#node-input-toolName').val() || '').trim();
+                this.toolName = NAME_PATTERN.test(typed) ? typed : toToolName(typed || this.name, 'rag');
+            }
+        });
+    }());
+</script>
+
+<style>
+    /* The help icon sits inside the label, right after its text, like the field icon. */
+    .form-row label .ai-agent-help {
+        position: relative;
+        display: inline-block;
+        margin-left: 4px;
+        color: #999;
+        cursor: help;
+        font-weight: normal;
+    }
+    .form-row label .ai-agent-help:hover { color: #4fc3f7; }
+    .form-row label .ai-agent-help::after {
+        content: attr(data-help);
+        position: absolute;
+        left: 0;
+        top: 100%;
+        margin-top: 4px;
+        z-index: 100000;
+        display: block;
+        width: 280px;
+        max-width: 280px;
+        padding: 8px 10px;
+        border-radius: 3px;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+        background: #333;
+        color: #fff;
+        font-size: 12px;
+        font-weight: normal;
+        line-height: 1.45;
+        white-space: normal;
+        word-wrap: break-word;
+        text-align: left;
+        opacity: 0;
+        visibility: hidden;
+        transition: opacity 0.12s ease-in;
+        pointer-events: none;
+    }
+    .form-row label .ai-agent-help:hover::after { opacity: 1; visibility: visible; }
+</style>
+
+<script type="text/html" data-template-name="tool-rag">
+    <div class="form-row">
+        <label for="node-input-name" class="w100"><i class="fa fa-tag"></i> Name<span class="ai-agent-help" data-help="The name the model reads when it decides which tool to call. Write it as an action, for example Search product docs."><i class="fa fa-question-circle"></i></span></label>
+        <input type="text" id="node-input-name" placeholder="Search product docs" class="w100">
+    </div>
+    <div class="form-row">
+        <label for="node-input-toolName" class="w100"><i class="fa fa-code"></i> Tool name<span class="ai-agent-help" data-help="The technical name sent to the provider: lowercase letters, digits and underscores. It follows the name until you edit it."><i class="fa fa-question-circle"></i></span></label>
+        <input type="text" id="node-input-toolName" class="w100" placeholder="search_product_docs" class="w100">
+    </div>
+    <div class="form-row">
+        <label for="node-input-description" class="w100"><i class="fa fa-info-circle"></i> Description<span class="ai-agent-help" data-help="What the tool does and when to use it. The model reads this to decide, so say what questions it answers, not how it works."><i class="fa fa-question-circle"></i></span></label>
+        <input type="text" id="node-input-description" class="w100" placeholder="Search the knowledge base and return the passages that answer a question.">
+    </div>
+    <div class="form-row">
+        <label for="node-input-store"><i class="fa fa-database"></i> RAG store<span class="ai-agent-help" data-help="The knowledge base to search. Create a rag store configuration node first: it owns the database and the embedding model."><i class="fa fa-question-circle"></i></span></label>
+        <input type="text" id="node-input-store" class="w70">
+    </div>
+    <div class="form-row">
+        <label for="node-input-topK" class="w100"><i class="fa fa-list-ol"></i> Passages<span class="ai-agent-help" data-help="How many chunks the tool returns by default. The model can ask for another number in the call. Four is a good balance between context and cost."><i class="fa fa-question-circle"></i></span></label>
+        <input type="number" id="node-input-topK" class="w100" min="1" max="50" placeholder="4">
+    </div>
+    <div class="form-row">
+        <label for="node-input-minScore" class="w100"><i class="fa fa-filter"></i> Minimum score<span class="ai-agent-help" data-help="Between 0 and 1. A passage below this similarity is dropped, so an unrelated question returns nothing instead of noise."><i class="fa fa-question-circle"></i></span></label>
+        <input type="number" id="node-input-minScore" class="w100" min="0" max="1" step="0.05" placeholder="0">
+    </div>
+</script>
+
+<script type="text/html" data-help-name="tool-rag">
+    <p>A tool for the Agent: the model calls it with a question and receives the passages of a knowledge base that best answer it.</p>
+
+    <h3>Wiring</h3>
+    <p>Connect this node to the Agent's <b>second output</b> (the tool-calls output), like the Tool node. There is no flow behind it and no Tool Return: the search is answered in place, so the node has no output.</p>
+
+    <h3>Details</h3>
+    <p>The call takes <code>query</code> (required) and an optional <code>topK</code>. The tool searches the RAG store configured in this node, keeps the chunks above <b>Minimum score</b> and returns them to the model as numbered passages, with the <code>source</code> of their metadata when it exists.</p>
+    <p>Running the node by hand (without a tool call) searches the query in <code>msg.payload</code> and replaces it with <code>{query, hits, text}</code>, which is useful to test the knowledge base from the editor.</p>
+
+    <h3>References</h3>
+    <ul>
+        <li><a href="https://docs.langchain.com/oss/javascript/langchain/tools" target="_blank" rel="noreferrer">LangChain.js tools</a></li>
+    </ul>
+</script>
